@@ -3,9 +3,11 @@ package com.hmdp.config;
 import org.redisson.Redisson;
 import org.redisson.api.RedissonClient;
 import org.redisson.config.Config;
+import org.redisson.config.SingleServerConfig;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.util.StringUtils;
 
 /**
  * redisson配置
@@ -25,7 +27,10 @@ public class RedissonConfig {
     public RedissonClient redissonClient(){
         //配置
         Config config=new Config();
-        config.useSingleServer().setAddress("redis://"+host+":"+port).setPassword(password);
+        SingleServerConfig serverConfig = config.useSingleServer().setAddress("redis://"+host+":"+port);
+        if (StringUtils.hasText(password)) {
+            serverConfig.setPassword(password);
+        }
         //创建对并且返回
         return Redisson.create(config);
     }
