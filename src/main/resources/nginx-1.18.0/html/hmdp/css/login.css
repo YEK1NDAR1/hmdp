@@ -52,6 +52,7 @@ input[type="radio"] + label::before {
     text-indent: .15em;
     line-height: 1; 
     padding: .2em;
+    cursor: pointer;
 }
 input[type="radio"]:checked + label::before {
     background-color: #F63;
