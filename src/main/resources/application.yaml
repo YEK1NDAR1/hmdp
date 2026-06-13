@@ -18,8 +18,36 @@ spring:
         max-idle: 10
         min-idle: 1
         time-between-eviction-runs: 10s
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:127.0.0.1:9092}
+    admin:
+      fail-fast: true
+    producer:
+      acks: all
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      properties:
+        enable.idempotence: true
+        delivery.timeout.ms: 5000
+        request.timeout.ms: 3000
+    consumer:
+      group-id: ${KAFKA_CONSUMER_GROUP:hmdp-voucher-order}
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+      key-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
+      properties:
+        spring.deserializer.key.delegate.class: org.apache.kafka.common.serialization.StringDeserializer
+        spring.deserializer.value.delegate.class: org.springframework.kafka.support.serializer.JsonDeserializer
+        spring.json.trusted.packages: com.hmdp.event
+    listener:
+      ack-mode: record
   jackson:
     default-property-inclusion: non_null # JSON处理时忽略非空字段
+hmdp:
+  kafka:
+    topics:
+      voucher-order: ${KAFKA_VOUCHER_ORDER_TOPIC:hmdp.voucher-order.created}
 mybatis-plus:
   type-aliases-package: com.hmdp.entity # 别名扫描包
 logging:

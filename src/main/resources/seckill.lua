@@ -8,9 +8,6 @@
 local voucherId = ARGV[1]
 --用户id
 local userId = ARGV[2]
---订单id
-local id = ARGV[3]
-
 --库存key
 local stockKey = 'seckill:stock:' .. voucherId
 --订单key
@@ -32,7 +29,5 @@ end
 redis.call('incrby',stockKey,-1)
 --下单（保存用户）
 redis.call('sadd',orderKey,userId)
---发送消息
-redis.call('xadd','stream.orders','*','userId',userId,'voucherId',voucherId,'id',id)
 return 0
 

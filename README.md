@@ -1,6 +1,6 @@
 # HMDP
 
-HMDP 是一个面向本地生活服务场景的点评与优惠券平台。项目提供商户浏览、探店内容、用户关注、优惠券秒杀、附近商户检索等功能，并使用 Redis 解决缓存、高并发、分布式锁、Feed 流与地理位置查询等问题。
+HMDP 是一个面向本地生活服务场景的点评与优惠券平台。项目提供商户浏览、探店内容、用户关注、优惠券秒杀、附近商户检索等功能，并使用 Redis 与 Kafka 解决缓存、高并发、异步下单、分布式锁、Feed 流与地理位置查询等问题。
 
 ## 功能特性
 
@@ -10,7 +10,7 @@ HMDP 是一个面向本地生活服务场景的点评与优惠券平台。项目
 - 探店笔记发布、热门排行、点赞榜单与用户主页
 - 用户关注、共同关注与关注动态 Feed 流
 - 普通优惠券与秒杀优惠券
-- Lua 脚本校验秒杀资格，Redis Stream 异步处理订单
+- Lua 脚本校验秒杀资格，Kafka 异步处理订单
 - Redisson 分布式锁与全局唯一 ID
 - Redis Bitmap 用户签到统计
 - HyperLogLog UV 统计示例
@@ -21,7 +21,7 @@ HMDP 是一个面向本地生活服务场景的点评与优惠券平台。项目
 | --- | --- |
 | 后端框架 | Spring Boot 2.7、Spring MVC |
 | 数据访问 | MyBatis-Plus、MySQL |
-| 缓存与中间件 | Redis、Redisson、Redis Stream |
+| 缓存与中间件 | Redis、Redisson、Kafka |
 | 工具库 | Hutool、Lombok |
 | 构建工具 | Maven |
 | 前端 | Vue 2、Element UI、Axios、Nginx |
@@ -34,15 +34,15 @@ flowchart LR
     Nginx --> API["Spring Boot API :8081"]
     API --> MySQL[("MySQL")]
     API --> Redis[("Redis")]
+    API --> Kafka["Kafka"]
     Redis --> Cache["Cache / GEO / Bitmap / ZSet"]
-    Redis --> Stream["Redis Stream"]
-    Stream --> Worker["Voucher Order Worker"]
+    Kafka --> Worker["Voucher Order Consumer"]
     Worker --> MySQL
 ```
 
 - **缓存查询**：商户详情使用缓存空值防止缓存穿透，商户更新后主动删除缓存。
 - **附近商户**：使用 Redis GEO 保存商户坐标并按距离查询。
-- **秒杀下单**：Lua 脚本原子校验库存与重复下单，订单消息写入 Redis Stream 后异步落库。
+- **秒杀下单**：Lua 脚本原子校验库存与重复下单，通过 Kafka 发送订单事件并异步落库。消费失败会自动重试，超过重试次数后进入死信主题。
 - **社交功能**：使用 Set 计算共同关注，使用 ZSet 实现点赞排行与滚动分页 Feed。
 - **用户签到**：使用 Bitmap 保存每日签到状态并统计连续签到天数。
 
@@ -56,14 +56,17 @@ flowchart LR
 │   ├── config                       # MVC、MyBatis、Redisson 配置
 │   ├── controller                   # REST API
 │   ├── entity                       # 数据模型
+│   ├── event                        # Kafka 事件模型
 │   ├── interceptor                  # 登录与 Token 续期拦截器
 │   ├── mapper                       # MyBatis-Plus Mapper
+│   ├── messaging                    # Kafka 生产者与消费者
 │   ├── service                      # 业务服务
 │   └── utils                        # 缓存、分布式锁、ID 等工具
 └── src/main/resources
     ├── application.yaml
     ├── mapper
     ├── seckill.lua                  # 秒杀资格校验
+    ├── seckill_rollback.lua         # Kafka 发送失败时回滚 Redis 预扣
     └── unlock.lua                   # 分布式锁释放
 ```
 
@@ -75,6 +78,7 @@ flowchart LR
 - Maven 3.8+
 - MySQL 8+
 - Redis 5+
+- Kafka 3+
 - Nginx 1.18+，仅运行前端时需要
 
 ## 快速开始
@@ -98,6 +102,13 @@ CREATE DATABASE hmdp CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;
 mysql -u root -p hmdp < hmdp.sql
 ```
 
+已有数据库升级到 Kafka 版本时，需要增加订单幂等唯一索引：
+
+```sql
+ALTER TABLE tb_voucher_order
+    ADD UNIQUE INDEX uk_user_voucher (user_id, voucher_id);
+```
+
 ### 3. 配置连接信息
 
 应用支持通过环境变量覆盖本地连接配置：
@@ -110,6 +121,9 @@ mysql -u root -p hmdp < hmdp.sql
 | `REDIS_HOST` | `127.0.0.1` | Redis 地址 |
 | `REDIS_PORT` | `6379` | Redis 端口 |
 | `REDIS_PASSWORD` | 空 | Redis 密码 |
+| `KAFKA_BOOTSTRAP_SERVERS` | `127.0.0.1:9092` | Kafka Broker 地址 |
+| `KAFKA_CONSUMER_GROUP` | `hmdp-voucher-order` | 秒杀订单消费者组 |
+| `KAFKA_VOUCHER_ORDER_TOPIC` | `hmdp.voucher-order.created` | 秒杀订单主题 |
 
 PowerShell 示例：
 
@@ -117,6 +131,7 @@ PowerShell 示例：
 $env:MYSQL_USERNAME="root"
 $env:MYSQL_PASSWORD="your-mysql-password"
 $env:REDIS_PASSWORD="your-redis-password"
+$env:KAFKA_BOOTSTRAP_SERVERS="127.0.0.1:9092"
 ```
 
 Bash 示例：
@@ -125,17 +140,15 @@ Bash 示例：
 export MYSQL_USERNAME=root
 export MYSQL_PASSWORD=your-mysql-password
 export REDIS_PASSWORD=your-redis-password
+export KAFKA_BOOTSTRAP_SERVERS=127.0.0.1:9092
 ```
 
-### 4. 初始化 Redis Stream
+### 4. 启动 Kafka
 
-秒杀订单消费者启动前需要创建消息流与消费组：
+启动一个可通过 `127.0.0.1:9092` 访问的 Kafka Broker。应用启动时会自动创建：
 
-```bash
-redis-cli XGROUP CREATE stream.orders g1 $ MKSTREAM
-```
-
-Redis 启用了密码时，请为命令补充认证参数。
+- `hmdp.voucher-order.created`：秒杀订单事件主题
+- `hmdp.voucher-order.created.DLT`：消费失败后的死信主题
 
 ### 5. 启动后端
 
